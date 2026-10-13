@@ -5,6 +5,12 @@ const db = require("./db");
 const multer = require("multer");
 const fs = require("fs");
 const path = require("path");
+const { createClient } = require("@supabase/supabase-js");
+
+const supabase = createClient(
+  process.env.SUPABASE_URL,
+  process.env.SUPABASE_SERVICE_ROLE_KEY
+);
 
 const app = express();
 app.set("trust proxy", 1);
@@ -1082,35 +1088,9 @@ app.get("/api/admin/properties", auth, role("admin"), async (req, res) => {
 // ----------- BLOG IMAGE UPLOAD -----------
 
 const blogUpload = multer({
-  storage: multer.diskStorage({
-    destination: (req, file, cb) => {
-
-      const blogDir = path.join(
-        UPLOAD_DIR,
-        "blog"
-      );
-
-      fs.mkdirSync(blogDir, {
-        recursive: true
-      });
-
-      cb(null, blogDir);
-    },
-
-    filename: (req, file, cb) => {
-
-      const extension =
-        path.extname(file.originalname);
-
-      const filename =
-        `blog-${Date.now()}${extension}`;
-
-      cb(null, filename);
-    }
-  }),
+  storage: multer.memoryStorage(),
 
   fileFilter: (req, file, cb) => {
-
     const allowedTypes = [
       "image/jpeg",
       "image/png",
@@ -1119,9 +1099,7 @@ const blogUpload = multer({
 
     if (!allowedTypes.includes(file.mimetype)) {
       return cb(
-        new Error(
-          "Only JPG, PNG and WEBP images are allowed."
-        )
+        new Error("Only JPG, PNG and WEBP images are allowed.")
       );
     }
 
@@ -1139,29 +1117,42 @@ app.post(
   auth,
   role("admin"),
   blogUpload.single("coverImage"),
-  (req, res) => {
-
+  async (req, res) => {
     try {
-
       if (!req.file) {
         return res.status(400).json({
           error: "No image uploaded."
         });
       }
 
-      res.json({
+      const extension = path.extname(req.file.originalname).toLowerCase();
+      const filename = `blog-${Date.now()}-${Math.random().toString(36).slice(2)}${extension}`;
+
+      const { error } = await supabase.storage
+        .from("blog-images")
+        .upload(filename, req.file.buffer, {
+          contentType: req.file.mimetype,
+          upsert: false
+        });
+
+      if (error) {
+        console.error("Supabase blog upload error:", error.message);
+        return res.status(500).json({
+          error: "Unable to upload image."
+        });
+      }
+
+      const { data } = supabase.storage
+        .from("blog-images")
+        .getPublicUrl(filename);
+
+      return res.json({
         success: true,
-        imageUrl: `/uploads/blog/${req.file.filename}`
+        imageUrl: data.publicUrl
       });
-
     } catch (error) {
-
-      console.error(
-        "Blog image upload error:",
-        error
-      );
-
-      res.status(500).json({
+      console.error("Blog image upload error:", error);
+      return res.status(500).json({
         error: "Unable to upload image."
       });
     }
