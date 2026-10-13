@@ -31,58 +31,25 @@
 
         // Show maximum 5 photos in the main gallery
         const visibleImages = images.slice(0, 5);
-
+        console.log("Property images:", images);
+        console.log("Visible images:", visibleImages);
         root.innerHTML = `
-            <div class="property-gallery">
+            
+<div class="property-gallery-grid">
+    ${visibleImages.map((image, index) => `
+        <div class="gallery-grid-item">
+            <img
+                src="${image}"
+                alt="${esc(property.propertyName || property.name || "Property")}"
+            >
+            ${index === 4 && images.length > 5
+                ? `<button class="see-more-btn" onclick="openGallery()">See all ${images.length} photos</button>`
+                : ""
+            }
+        </div>
+    `).join("")}
+</div>
 
-                <div class="gallery-main">
-                    ${visibleImages.length
-                        ? `
-                            <img
-                                src="${visibleImages[0]}"
-                                alt="${esc(property.propertyName || property.name || "Property")}"
-                            >
-                        `
-                        : ""
-                    }
-                </div>
-
-                <div class="gallery-side">
-
-                    ${visibleImages.slice(1).map((image, index) => {
-
-                        const actualIndex = index + 1;
-                        const remaining = images.length - 5;
-
-                        return `
-                            <div class="gallery-small">
-
-                                <img
-                                    src="${image}"
-                                    alt="${esc(property.propertyName || property.name || "Property")}"
-                                >
-
-                                ${
-                                    actualIndex === 4 && remaining > 0
-                                        ? `
-                                            <button
-                                                class="see-more-btn"
-                                                onclick="openGallery()"
-                                            >
-                                                See more
-                                            </button>
-                                        `
-                                        : ""
-                                }
-
-                            </div>
-                        `;
-
-                    }).join("")}
-
-                </div>
-
-            </div>
 
 
             <div class="two-col">
