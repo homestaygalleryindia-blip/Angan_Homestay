@@ -55,19 +55,24 @@ const storage = multer.diskStorage({
 
 
 const upload = multer({
-  storage,
+  storage: multer.memoryStorage(),
   limits: {
     fileSize: 20 * 1024 * 1024,
     files: 6
   },
   fileFilter: (req, file, cb) => {
-    if (
-      file.mimetype.startsWith("image/") ||
-      file.mimetype.startsWith("video/")
-    ) {
+    const allowedTypes = [
+      "image/jpeg",
+      "image/png",
+      "image/webp",
+      "video/mp4",
+      "video/webm"
+    ];
+
+    if (allowedTypes.includes(file.mimetype)) {
       cb(null, true);
     } else {
-      cb(new Error("Only image and video files are allowed."));
+      cb(new Error("Only JPG, PNG, WEBP, MP4 and WEBM files are allowed."));
     }
   }
 });
@@ -498,128 +503,157 @@ app.get("/api/properties/:id", async (req, res) => {
 
 
 
-app.post("/api/properties", auth, role("host"), upload.fields([
-  { name: "photos", maxCount: 5 },
-  { name: "video", maxCount: 1 }
-]), async (req, res, next) => {
-  const photos = req.files?.photos || [];
-  const video = req.files?.video?.[0];
 
-  const oversizedPhotos = photos.filter(
-    file => file.size > 2 * 1024 * 1024
-  );
+app.post(
+  "/api/properties",
+  auth,
+  role("host"),
+  upload.fields([
+    { name: "photos", maxCount: 5 },
+    { name: "video", maxCount: 1 }
+  ]),
+  async (req, res) => {
+    const uploadedPaths = [];
 
-  if (oversizedPhotos.length > 0) {
-    const allFiles = [...photos, ...(video ? [video] : [])];
-    const fsPromises = require("node:fs/promises");
+    try {
+      const {
+        propertyName,
+        location,
+        price,
+        rooms,
+        description,
+        phone,
+        whatsapp,
+        instagram,
+        offerEnabled,
+        offerTitle,
+        offerValue,
+        offerStartDate,
+        offerEndDate
+      } = req.body;
 
-    await Promise.all(
-      allFiles.map(file => fsPromises.unlink(file.path).catch(() => { }))
-    );
+      if (!propertyName || !location || !price || !rooms || !description) {
+        return res.status(400).json({
+          error: "Please complete all required property fields."
+        });
+      }
 
-    return res.status(400).json({
-      error: "Each photo must be 2 MB or smaller. Please upload smaller photos."
-    });
-  }
+      const photoFiles = req.files?.photos || [];
+      const videoFile = req.files?.video?.[0];
 
-  next();
-}, async (req, res) => {
-  try {
-    const {
-      propertyName,
-      location,
-      price,
-      rooms,
-      description,
-      phone,
-      whatsapp,
-      instagram,
-      offerEnabled,
-      offerTitle,
-      offerValue,
-      offerStartDate,
-      offerEndDate
-    } = req.body;
+      if (photoFiles.some(file => file.size > 2 * 1024 * 1024)) {
+        return res.status(400).json({
+          error: "Each photo must be 2 MB or smaller. Please upload smaller photos."
+        });
+      }
 
-    if (!propertyName || !location || !price || !rooms || !description) {
-      return res.status(400).json({
-        error: "Please complete all required property fields."
+      const uploadToStorage = async file => {
+        const extension = path.extname(file.originalname).toLowerCase();
+        const filename =
+          `${Date.now()}-${Math.random().toString(36).slice(2)}${extension}`;
+        const storagePath = filename;
+
+        const { error } = await supabase.storage
+          .from("property-media")
+          .upload(storagePath, file.buffer, {
+            contentType: file.mimetype,
+            upsert: false
+          });
+
+        if (error) {
+          throw error;
+        }
+
+        uploadedPaths.push(storagePath);
+
+        const { data } = supabase.storage
+          .from("property-media")
+          .getPublicUrl(storagePath);
+
+        return data.publicUrl;
+      };
+
+      const photos = await Promise.all(photoFiles.map(uploadToStorage));
+      const video = videoFile ? await uploadToStorage(videoFile) : "";
+
+      const property = {
+        id: Date.now().toString(),
+        hostId: String(req.session.user.id),
+        hostName: req.session.user.name,
+        propertyName,
+        location,
+        price,
+        rooms,
+        description,
+        phone: phone || "",
+        whatsapp: whatsapp || phone || "",
+        instagram: instagram || "",
+        offerEnabled: offerEnabled === "on",
+        offerTitle: offerTitle || "",
+        offerValue: offerValue || "",
+        offerStartDate: offerStartDate || "",
+        offerEndDate: offerEndDate || "",
+        images: photos,
+        video,
+        status: "pending",
+        createdAt: new Date().toISOString()
+      };
+
+      await db.query(
+        `INSERT INTO public.properties (
+          id, host_id, host_name, property_name, location, description,
+          price, rooms, phone, whatsapp, instagram, images, video, status,
+          offer_enabled, offer_title, offer_value, offer_start_date,
+          offer_end_date, created_at
+        ) VALUES (
+          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+          $11, $12::jsonb, $13, $14, $15, $16, $17, $18, $19, $20
+        )`,
+        [
+          property.id,
+          property.hostId,
+          property.hostName,
+          property.propertyName,
+          property.location,
+          property.description,
+          Number(property.price),
+          Number(property.rooms),
+          property.phone,
+          property.whatsapp,
+          property.instagram,
+          JSON.stringify(property.images),
+          property.video,
+          property.status,
+          property.offerEnabled,
+          property.offerTitle,
+          property.offerValue,
+          property.offerStartDate || null,
+          property.offerEndDate || null,
+          property.createdAt
+        ]
+      );
+
+      return res.json({ property });
+    } catch (error) {
+      console.error("Property creation error:", error.message);
+
+      if (uploadedPaths.length) {
+        const { error: cleanupError } = await supabase.storage
+          .from("property-media")
+          .remove(uploadedPaths);
+
+        if (cleanupError) {
+          console.error("Property upload cleanup error:", cleanupError.message);
+        }
+      }
+
+      return res.status(500).json({
+        error: "Unable to create property right now."
       });
     }
-
-    const photos = (req.files?.photos || []).map(
-      f => `/uploads/photos/${f.filename}`
-    );
-
-    const video = req.files?.video?.[0]
-      ? `/uploads/videos/${req.files.video[0].filename}`
-      : "";
-
-    const property = {
-      id: Date.now().toString(),
-      hostId: String(req.session.user.id),
-      hostName: req.session.user.name,
-      propertyName,
-      location,
-      price,
-      rooms,
-      description,
-      phone: phone || "",
-      whatsapp: whatsapp || phone || "",
-      instagram: instagram || "",
-      offerEnabled: offerEnabled === "on",
-      offerTitle: offerTitle || "",
-      offerValue: offerValue || "",
-      offerStartDate: offerStartDate || "",
-      offerEndDate: offerEndDate || "",
-      images: photos,
-      video,
-      status: "pending",
-      createdAt: new Date().toISOString()
-    };
-
-    await db.query(
-      `INSERT INTO public.properties (
-        id, host_id, host_name, property_name, location, description,
-        price, rooms, phone, whatsapp, instagram, images, video, status,
-        offer_enabled, offer_title, offer_value, offer_start_date,
-        offer_end_date, created_at
-      ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-        $11, $12::jsonb, $13, $14, $15, $16, $17, $18, $19, $20
-      )`,
-      [
-        property.id,
-        property.hostId,
-        property.hostName,
-        property.propertyName,
-        property.location,
-        property.description,
-        Number(property.price),
-        Number(property.rooms),
-        property.phone,
-        property.whatsapp,
-        property.instagram,
-        JSON.stringify(property.images),
-        property.video,
-        property.status,
-        property.offerEnabled,
-        property.offerTitle,
-        property.offerValue,
-        property.offerStartDate || null,
-        property.offerEndDate || null,
-        property.createdAt
-      ]
-    );
-
-    res.json({ property });
-  } catch (error) {
-    console.error("Property creation error:", error.message);
-    res.status(500).json({
-      error: "Unable to create property right now."
-    });
   }
-});
+);
+
 
 
 
@@ -1308,31 +1342,85 @@ app.put("/api/admin/blogs/:id", auth, role("admin"), async (req, res) => {
 
 
 
-app.delete("/api/admin/blogs/:id", auth, role("admin"), async (req, res) => {
-  try {
-    const result = await db.query(
-      `DELETE FROM public.blogs
-             WHERE id = $1
-             RETURNING id`,
-      [req.params.id]
-    );
 
-    if (result.rowCount === 0) {
-      return res.status(404).json({
-        error: "Blog post not found."
+app.delete(
+  "/api/admin/blogs/:id",
+  auth,
+  role("admin"),
+  async (req, res) => {
+    try {
+      // Read the image URL before deleting the database record.
+      const lookup = await db.query(
+        `SELECT id, cover_image
+         FROM public.blogs
+         WHERE id = $1`,
+        [req.params.id]
+      );
+
+      if (lookup.rowCount === 0) {
+        return res.status(404).json({
+          error: "Blog post not found."
+        });
+      }
+
+      const blog = lookup.rows[0];
+
+      // Delete the database record.
+      const result = await db.query(
+        `DELETE FROM public.blogs
+         WHERE id = $1
+         RETURNING id`,
+        [req.params.id]
+      );
+
+      // Extract the object path only if the URL belongs to blog-images.
+      const imageUrl = blog.cover_image;
+      let storagePath = null;
+
+      if (typeof imageUrl === "string") {
+        try {
+          const url = new URL(imageUrl);
+          const marker = "/storage/v1/object/public/blog-images/";
+
+          if (url.pathname.includes(marker)) {
+            storagePath = decodeURIComponent(
+              url.pathname.split(marker)[1]
+            );
+          }
+        } catch {
+          // Older or invalid image URLs are left untouched.
+        }
+      }
+
+      if (storagePath) {
+        const { error } = await supabase.storage
+          .from("blog-images")
+          .remove([storagePath]);
+
+        if (error) {
+          console.error("Blog image cleanup error:", error.message);
+
+          return res.status(200).json({
+            success: true,
+            warning: "Blog deleted, but its image could not be removed from Storage."
+          });
+        }
+      }
+
+      return res.json({
+        success: true,
+        message: "Blog and associated image deleted successfully."
+      });
+    } catch (error) {
+      console.error("Blog deletion error:", error.message);
+
+      return res.status(500).json({
+        error: "Unable to delete blog."
       });
     }
-
-    res.json({
-      success: true
-    });
-  } catch (error) {
-    console.error("Blog deletion error:", error.message);
-    res.status(500).json({
-      error: "Unable to delete blog."
-    });
   }
-});
+);
+
 
 
 
@@ -1434,32 +1522,88 @@ app.patch("/api/admin/properties/:id", auth, role("admin"), async (req, res) => 
 
 
 
-app.delete("/api/admin/properties/:id", auth, role("admin"), async (req, res) => {
-  try {
-    const result = await db.query(
-      `DELETE FROM public.properties
-       WHERE id = $1
-       RETURNING id, property_name, location`,
-      [req.params.id]
-    );
 
-    if (result.rowCount === 0) {
-      return res.status(404).json({
-        error: "Property not found."
+app.delete(
+  "/api/admin/properties/:id",
+  auth,
+  role("admin"),
+  async (req, res) => {
+    try {
+      // Find the property and its media paths.
+      const lookup = await db.query(
+        `SELECT id, property_name, images, video
+         FROM public.properties
+         WHERE id = $1`,
+        [req.params.id]
+      );
+
+      if (lookup.rowCount === 0) {
+        return res.status(404).json({
+          error: "Property not found."
+        });
+      }
+
+      const property = lookup.rows[0];
+
+      // Delete the database record first.
+      const deleted = await db.query(
+        `DELETE FROM public.properties
+         WHERE id = $1
+         RETURNING id, property_name, location`,
+        [req.params.id]
+      );
+
+      // Collect only files belonging to the property-media bucket.
+      const urls = [
+        ...(Array.isArray(property.images) ? property.images : []),
+        ...(property.video ? [property.video] : [])
+      ];
+
+      const storagePaths = urls
+        .map(value => {
+          try {
+            const url = new URL(value);
+            const marker = "/storage/v1/object/public/property-media/";
+
+            if (!url.pathname.includes(marker)) return null;
+
+            return decodeURIComponent(
+              url.pathname.split(marker)[1]
+            );
+          } catch {
+            return null;
+          }
+        })
+        .filter(Boolean);
+
+      let cleanupWarning = null;
+
+      if (storagePaths.length > 0) {
+        const { error } = await supabase.storage
+          .from("property-media")
+          .remove([...new Set(storagePaths)]);
+
+        if (error) {
+          console.error("Property media cleanup error:", error.message);
+          cleanupWarning =
+            "Property deleted, but some media files could not be removed.";
+        }
+      }
+
+      return res.json({
+        message: "Property deleted successfully.",
+        property: deleted.rows[0],
+        ...(cleanupWarning ? { warning: cleanupWarning } : {})
+      });
+    } catch (error) {
+      console.error("Property deletion error:", error.message);
+      return res.status(500).json({
+        error: "Unable to delete property."
       });
     }
-
-    res.json({
-      message: "Property deleted successfully.",
-      property: result.rows[0]
-    });
-  } catch (error) {
-    console.error("Property deletion error:", error.message);
-    res.status(500).json({
-      error: "Unable to delete property."
-    });
   }
-});
+);
+
 
 
 
