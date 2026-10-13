@@ -131,8 +131,6 @@ async function loadAdminBlogs() {
         }
 
         container.innerHTML = blogs
-            .slice()
-            .reverse()
             .map(blog => `
                 <div class="admin-blog-card">
 

@@ -213,28 +213,63 @@ if (featuredGrid) {
                 property => property.status === "approved"
             );
 
-            const isActiveOffer = property => {
-                if (!property.offerEnabled) return false;
 
-                if (!property.offerStartDate || !property.offerEndDate) {
+
+
+            const isActiveOffer = property => {
+                const enabled = property.offerEnabled ?? property.offer_enabled;
+                const start = property.offerStartDate ?? property.offer_start_date;
+                const end = property.offerEndDate ?? property.offer_end_date;
+
+                if (enabled !== true && enabled !== "true" && enabled !== 1) {
                     return false;
                 }
 
-                const startDate = new Date(
-                    property.offerStartDate + "T00:00:00"
-                );
+                if (!start || !end) {
+                    return false;
+                }
 
-                const endDate = new Date(
-                    property.offerEndDate + "T23:59:59"
-                );
+                // Compare calendar dates in local time, ignoring timestamp/timezone shifts.
+                const toDateKey = value => {
+                    const match = String(value).match(/^(\d{4}-\d{2}-\d{2})/);
+                    return match ? match[1] : "";
+                };
 
-                return todayDate >= startDate && todayDate <= endDate;
+                const today = new Date();
+                const todayKey = [
+                    today.getFullYear(),
+                    String(today.getMonth() + 1).padStart(2, "0"),
+                    String(today.getDate()).padStart(2, "0")
+                ].join("-");
+
+                const startKey = toDateKey(start);
+                const endKey = toDateKey(end);
+
+                return Boolean(startKey && endKey && todayKey >= startKey && todayKey <= endKey);
             };
 
-            approvedProperties.sort((a, b) => {
-                return Number(isActiveOffer(b)) - Number(isActiveOffer(a));
-            });
 
+            console.log("OFFER DEBUG:", approvedProperties.map(p => ({
+                name: p.propertyName || p.name,
+                enabled: p.offerEnabled,
+                start: p.offerStartDate,
+                end: p.offerEndDate,
+                active: isActiveOffer(p)
+            })));
+
+            approvedProperties.sort((a, b) => {
+                const aActive = isActiveOffer(a);
+                const bActive = isActiveOffer(b);
+
+                if (aActive && !bActive) return -1;
+                if (!aActive && bActive) return 1;
+
+                return 0;
+            });
+            console.log("SORTED ORDER:", approvedProperties.map(p => ({
+                name: p.propertyName || p.name,
+                active: isActiveOffer(p)
+            })));
             featuredGrid.innerHTML = "";
 
             approvedProperties.forEach(property => {

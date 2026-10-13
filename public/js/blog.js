@@ -25,8 +25,6 @@ async function loadBlogs() {
             <div class="blog-grid">
 
                 ${blogs
-                    .slice()
-                    .reverse()
                     .map((blog, index) => `
 
                         <article class="blog-card">

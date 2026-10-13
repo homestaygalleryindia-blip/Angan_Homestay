@@ -1,6 +1,7 @@
 const express = require("express");
 const session = require("cookie-session");
 const bcrypt = require("bcryptjs");
+const db = require("./db");
 const multer = require("multer");
 const fs = require("fs");
 const path = require("path");
@@ -16,33 +17,6 @@ const UPLOAD_DIR = process.env.VERCEL
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(path.join(UPLOAD_DIR, "photos"), { recursive: true });
 fs.mkdirSync(path.join(UPLOAD_DIR, "videos"), { recursive: true });
-
-const usersFile = path.join(DATA_DIR, "users.json");
-const propertiesFile = path.join(DATA_DIR, "properties.json");
-const requestsFile = path.join(DATA_DIR, "requests.json");
-
-function readJson(file, fallback = []) {
-  if (!fs.existsSync(file)) fs.writeFileSync(file, JSON.stringify(fallback, null, 2));
-  return JSON.parse(fs.readFileSync(file, "utf8"));
-}
-function writeJson(file, data) {
-  fs.writeFileSync(file, JSON.stringify(data, null, 2));
-}
-
-let users = readJson(usersFile);
-let properties = readJson(propertiesFile);
-let requests = readJson(requestsFile);
-
-if (!users.some(u => u.email === "admin@hsg.com")) {
-  users.push({
-    id: Date.now().toString(),
-    name: "HSG Admin",
-    email: "admin@hsg.com",
-    password: bcrypt.hashSync("ChangeMe123!", 12),
-    role: "admin"
-  });
-  writeJson(usersFile, users);
-}
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
@@ -71,10 +45,29 @@ const storage = multer.diskStorage({
   }
 });
 
+
+
+
 const upload = multer({
   storage,
-  limits: { fileSize: 100 * 1024 * 1024 }
+  limits: {
+    fileSize: 20 * 1024 * 1024,
+    files: 6
+  },
+  fileFilter: (req, file, cb) => {
+    if (
+      file.mimetype.startsWith("image/") ||
+      file.mimetype.startsWith("video/")
+    ) {
+      cb(null, true);
+    } else {
+      cb(new Error("Only image and video files are allowed."));
+    }
+  }
 });
+
+
+
 
 function auth(req, res, next) {
   if (!req.session.user) return res.status(401).json({ error: "Login required" });
@@ -90,67 +83,116 @@ function role(...roles) {
 }
 
 // ---------- AUTH ----------
-app.post("/api/register", async (req, res) => {
-  const { name, email, password } = req.body;
-  const cleanEmail = String(email || "").trim().toLowerCase();
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-  if (!name || !cleanEmail || !password) {
-    return res.status(400).json({ error: "Name, email and password are required." });
-  }
-  if (!emailRegex.test(cleanEmail)) {
-    return res.status(400).json({ error: "Please enter a valid email address." });
-  }
-  if (password.length < 8) {
-    return res.status(400).json({
-      error: "Password must be at least 8 characters."
+app.post("/api/register", async (req, res) => {
+  try {
+    const { name, email, password } = req.body;
+    const cleanName = String(name || "").trim();
+    const cleanEmail = String(email || "").trim().toLowerCase();
+    const cleanPassword = String(password || "");
+
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+    if (!cleanName || !cleanEmail || !cleanPassword) {
+      return res.status(400).json({
+        error: "Name, email and password are required."
+      });
+    }
+
+    if (!emailRegex.test(cleanEmail)) {
+      return res.status(400).json({
+        error: "Please enter a valid email address."
+      });
+    }
+
+    if (cleanPassword.length < 8) {
+      return res.status(400).json({
+        error: "Password must be at least 8 characters."
+      });
+    }
+
+    const existing = await db.query(
+      "SELECT id FROM public.users WHERE LOWER(email) = $1 LIMIT 1",
+      [cleanEmail]
+    );
+
+    if (existing.rows.length > 0) {
+      return res.status(409).json({
+        error: "An account with this email already exists."
+      });
+    }
+
+    const user = {
+      id: Date.now().toString(),
+      name: cleanName,
+      email: cleanEmail,
+      password: await bcrypt.hash(cleanPassword, 12),
+      role: "host"
+    };
+
+    await db.query(
+      `INSERT INTO public.users (id, name, email, password, role)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [user.id, user.name, user.email, user.password, user.role]
+    );
+
+    req.session.user = {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      role: user.role
+    };
+
+    res.json({ user: req.session.user });
+  } catch (error) {
+    if (error.code === "23505") {
+      return res.status(409).json({
+        error: "An account with this email already exists."
+      });
+    }
+
+    console.error("Registration error:", error.message);
+    res.status(500).json({
+      error: "Unable to register right now."
     });
   }
-  // if (!["traveler", "host"].includes(requestedRole)) {
-  //   return res.status(400).json({ error: "Invalid account type." });
-  // }
-  if (users.some(u => u.email === cleanEmail)) {
-    return res.status(409).json({ error: "An account with this email already exists." });
-  }
-
-  const user = {
-    id: Date.now().toString(),
-    name: String(name).trim(),
-    email: cleanEmail,
-    password: await bcrypt.hash(password, 12),
-    role: "host"
-  };
-
-  users.push(user);
-  writeJson(usersFile, users);
-
-  req.session.user = { id: user.id, name: user.name, email: user.email, role: user.role };
-  res.json({ user: req.session.user });
 });
+
+
 
 app.post("/api/login", async (req, res) => {
-  const cleanEmail = String(req.body.email || "").trim().toLowerCase();
-  const password = String(req.body.password || "");
+  try {
+    const cleanEmail = String(req.body.email || "").trim().toLowerCase();
+    const password = String(req.body.password || "");
 
-  const user = users.find(u => u.email === cleanEmail);
-  if (!user || !(await bcrypt.compare(password, user.password))) {
-    return res.status(401).json({ error: "Invalid email or password." });
+    const result = await db.query(
+      `SELECT id, name, email, password, role
+       FROM public.users
+       WHERE LOWER(email) = $1
+       LIMIT 1`,
+      [cleanEmail]
+    );
+
+    const user = result.rows[0];
+
+    if (!user || !(await bcrypt.compare(password, user.password))) {
+      return res.status(401).json({ error: "Invalid email or password." });
+    }
+
+    req.session.user = {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      role: user.role
+    };
+
+    res.json({ user: req.session.user });
+  } catch (error) {
+    console.error("Login error:", error.message);
+    res.status(500).json({ error: "Unable to log in right now." });
   }
-
-  req.session.user = {
-  id: user.id,
-  name: user.name,
-  email: user.email,
-  role: user.role
-};
-
-console.log("LOGIN SESSION:", req.session);
-
-res.json({
-  user: req.session.user
 });
 
-});
 
 app.post("/api/contact", (req, res) => {
   const { name, email, subject, message } = req.body;
@@ -205,667 +247,1267 @@ app.post("/api/contact", (req, res) => {
 });
 
 app.post("/api/logout", (req, res) => {
-    req.session = null;
-    res.json({ ok: true });
+  req.session = null;
+  res.json({ ok: true });
 });
 
 app.get("/api/me", (req, res) => {
-    res.set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
-    res.set("Pragma", "no-cache");
-    res.set("Expires", "0");
+  res.set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+  res.set("Pragma", "no-cache");
+  res.set("Expires", "0");
 
-    console.log("SESSION:", req.session);
-
-    res.json({
-        user: req.session.user || null
-    });
-});
-
-app.get("/api/host/properties", auth, role("host"), (req, res) => {
-
-  const hostProperties = properties.filter(
-    property => String(property.hostId) === String(req.session.user.id)
-  );
-
-  res.json(hostProperties);
-
-});
-
-// ----------- BLOG API -----------
-
-app.get("/api/blogs", (req, res) => {
-    try {
-        const blogs = JSON.parse(
-            fs.readFileSync(
-                path.join(__dirname, "data", "blogs.json"),
-                "utf8"
-            )
-        );
-
-        res.json(
-            blogs.filter(blog => blog.status === "published")
-        );
-
-    } catch (error) {
-        console.error("Blog fetch error:", error);
-        res.status(500).json({
-            error: "Unable to load blogs."
-        });
-    }
-});
-
-app.get("/api/blogs/:id", (req, res) => {
-    try {
-        const blogs = JSON.parse(
-            fs.readFileSync(
-                path.join(__dirname, "data", "blogs.json"),
-                "utf8"
-            )
-        );
-
-        const blog = blogs.find(
-            blog => blog.id === req.params.id &&
-                    blog.status === "published"
-        );
-
-        if (!blog) {
-            return res.status(404).json({
-                error: "Blog post not found."
-            });
-        }
-
-        res.json(blog);
-
-    } catch (error) {
-        console.error("Blog fetch error:", error);
-        res.status(500).json({
-            error: "Unable to load blog."
-        });
-    }
-});
-// ---------- PUBLIC PROPERTIES ----------
-app.get("/api/properties", (req, res) => {
-  res.json(properties.filter(p => p.status === "approved"));
-});
-
-app.get("/api/properties/:id", (req, res) => {
-  const p = properties.find(p => p.id === req.params.id && p.status === "approved");
-  if (!p) return res.status(404).json({ error: "Property not found." });
-  res.json(p);
-});
-
-// ---------- HOST ----------
-app.post("/api/properties", auth, role("host"), upload.fields([
-  { name: "photos", maxCount: 12 },
-  { name: "video", maxCount: 1 }
-]), (req, res) => {
-  const {
-    propertyName,
-    location,
-    price,
-    rooms,
-    description,
-    phone,
-    whatsapp,
-    instagram,
-    offerEnabled,
-    offerTitle,
-    offerValue,
-    offerStartDate,
-    offerEndDate
-  } = req.body;
-
-  if (!propertyName || !location || !price || !rooms || !description) {
-    return res.status(400).json({ error: "Please complete all required property fields." });
-  }
-
-  const photos = (req.files?.photos || []).map(f => `/uploads/photos/${f.filename}`);
-  const video = req.files?.video?.[0] ? `/uploads/videos/${req.files.video[0].filename}` : "";
-
-  const property = {
-    id: Date.now().toString(),
-    hostId: req.session.user.id,
-    hostName: req.session.user.name,
-    propertyName,
-    location,
-    price,
-    rooms,
-    description,
-    phone: phone || "",
-    whatsapp: whatsapp || phone || "",
-    instagram: instagram || "",
-    offerEnabled: offerEnabled === "on",
-    offerTitle: offerTitle || "",
-    offerValue: offerValue || "",
-    offerStartDate: offerStartDate || "",
-    offerEndDate: offerEndDate || "",
-    images: photos,
-    video,
-    status: "pending",
-    createdAt: new Date().toISOString()
-  };
-
-  properties.push(property);
-  writeJson(propertiesFile, properties);
-  res.json({ property });
-});
-
-app.put("/api/properties/:id", auth, role("host"), upload.fields([
-  { name: "photos", maxCount: 12 },
-  { name: "video", maxCount: 1 }
-]), (req, res) => {
-  const property = properties.find(
-    p =>
-      String(p.id) === String(req.params.id) &&
-      String(p.hostId) === String(req.session.user.id)
-  );
-
-  if (!property) {
-    return res.status(404).json({
-      error: "Property not found."
-    });
-  }
-
-  const previousVersion = {
-    propertyName: property.propertyName,
-    location: property.location,
-    price: property.price,
-    rooms: property.rooms,
-    description: property.description,
-    phone: property.phone,
-    whatsapp: property.whatsapp,
-    instagram: property.instagram,
-    offerEnabled: property.offerEnabled,
-    offerTitle: property.offerTitle,
-    offerValue: property.offerValue,
-    offerStartDate: property.offerStartDate,
-    offerEndDate: property.offerEndDate,
-    images: property.images,
-    video: property.video
-  };
-
-  const {
-    propertyName,
-    location,
-    price,
-    rooms,
-    description,
-    phone,
-    whatsapp,
-    instagram,
-    offerEnabled,
-    offerTitle,
-    offerValue,
-    offerStartDate,
-    offerEndDate
-  } = req.body;
-
-  if (!propertyName || !location || !price || !rooms || !description) {
-    return res.status(400).json({
-      error: "Please complete all required property fields."
-    });
-  }
-
-  property.propertyName = propertyName;
-  property.location = location;
-  property.price = price;
-  property.rooms = rooms;
-  property.description = description;
-  property.phone = phone || "";
-  property.whatsapp = whatsapp || phone || "";
-  property.instagram = instagram || "";
-
-  property.offerEnabled = offerEnabled === "on";
-  property.offerTitle = offerTitle || "";
-  property.offerValue = offerValue || "";
-  property.offerStartDate = offerStartDate || "";
-  property.offerEndDate = offerEndDate || "";
-
-  const newPhotos = (req.files?.photos || [])
-    .map(f => `/uploads/photos/${f.filename}`);
-
-  const newVideo = req.files?.video?.[0]
-    ? `/uploads/videos/${req.files.video[0].filename}`
-    : "";
-
-  if (newPhotos.length) {
-    property.images = newPhotos;
-  }
-
-  if (newVideo) {
-    property.video = newVideo;
-  }
-
-  property.previousVersion = previousVersion;
-  property.editPending = true;
-
-  property.status = "pending";
-  property.updatedAt = new Date().toISOString();
-
-  writeJson(propertiesFile, properties);
+  console.log("SESSION:", req.session);
 
   res.json({
-    message: "Property updated and submitted for approval.",
-    property
+    user: req.session.user || null
   });
 });
 
-app.get("/api/host/properties", auth, role("host"), (req, res) => {
-  res.json(properties.filter(p => p.hostId === req.session.user.id));
-});
 
-app.get("/api/host/requests", auth, role("host"), (req, res) => {
-  const mine = requests.filter(r => r.hostId === req.session.user.id);
-  res.json(mine);
-});
+app.get("/api/host/properties", auth, role("host"), async (req, res) => {
+  try {
+    const result = await db.query(
+      `SELECT *
+       FROM public.properties
+       WHERE host_id = $1
+       ORDER BY created_at DESC`,
+      [String(req.session.user.id)]
+    );
 
-app.patch("/api/host/requests/:id", auth, role("host"), (req, res) => {
-  const request = requests.find(r => r.id === req.params.id && r.hostId === req.session.user.id);
-  if (!request) return res.status(404).json({ error: "Request not found." });
+    const hostProperties = result.rows.map(row => ({
+      id: row.id,
+      hostId: row.host_id,
+      hostName: row.host_name,
+      propertyName: row.property_name,
+      name: row.property_name,
+      location: row.location,
+      description: row.description,
+      price: row.price,
+      rooms: row.rooms,
+      phone: row.phone,
+      whatsapp: row.whatsapp,
+      instagram: row.instagram,
+      images: row.images,
+      image: Array.isArray(row.images) ? row.images[0] : "",
+      video: row.video,
+      status: row.status,
+      rating: row.rating,
+      offerEnabled: row.offer_enabled,
+      offerTitle: row.offer_title,
+      offerValue: row.offer_value,
+      offerStartDate: row.offer_start_date,
+      offerEndDate: row.offer_end_date,
+      previousVersion: row.previous_version,
+      editPending: row.edit_pending,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      reviewedAt: row.reviewed_at
+    }));
 
-  if (!["accepted", "declined"].includes(req.body.status)) {
-    return res.status(400).json({ error: "Invalid status." });
+    res.json(hostProperties);
+  } catch (error) {
+    console.error("Host properties error:", error.message);
+    res.status(500).json({
+      error: "Unable to load your properties right now."
+    });
   }
-
-  request.status = req.body.status;
-  writeJson(requestsFile, requests);
-  res.json({ request });
 });
 
-// ---------- TRAVELER ----------
-app.post("/api/requests", auth, role("traveler"), (req, res) => {
-  const { propertyId, type, checkIn, checkOut, guests, preferredDate, preferredTime, message } = req.body;
-  const property = properties.find(
-    p => String(p.id) === String(propertyId)
+
+// ----------- BLOG API -----------
+
+
+app.get("/api/blogs", async (req, res) => {
+  try {
+    const result = await db.query(
+      `SELECT id, title, summary, content, cover_image,
+              category, status, author, created_at, updated_at
+       FROM public.blogs
+       WHERE status = 'published'
+       ORDER BY updated_at DESC`
+    );
+
+    const blogs = result.rows.map(row => ({
+      id: row.id,
+      title: row.title,
+      summary: row.summary,
+      content: row.content,
+      coverImage: row.cover_image,
+      category: row.category,
+      status: row.status,
+      author: row.author,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at
+    }));
+
+    res.json(blogs);
+  } catch (error) {
+    console.error("Blog fetch error:", error.message);
+    res.status(500).json({
+      error: "Unable to load blogs."
+    });
+  }
+});
+
+
+
+app.get("/api/blogs/:id", async (req, res) => {
+  try {
+    const result = await db.query(
+      `SELECT id, title, summary, content, cover_image,
+                    category, status, author, created_at
+             FROM public.blogs
+             WHERE id = $1 AND status = 'published'
+             LIMIT 1`,
+      [req.params.id]
+    );
+
+    const blog = result.rows[0];
+
+    if (!blog) {
+      return res.status(404).json({
+        error: "Blog post not found."
+      });
+    }
+
+    res.json({
+      ...blog,
+      coverImage: blog.cover_image,
+      createdAt: blog.created_at
+    });
+
+  } catch (error) {
+    console.error("Blog fetch error:", error.message);
+    res.status(500).json({
+      error: "Unable to load blog."
+    });
+  }
+});
+
+// ---------- PUBLIC PROPERTIES ----------
+
+app.get("/api/properties", async (req, res) => {
+  try {
+    const result = await db.query(
+      `SELECT * FROM public.properties
+       WHERE status = 'approved'
+       ORDER BY created_at DESC`
+    );
+
+    const properties = result.rows.map(row => ({
+      id: row.id,
+      hostId: row.host_id,
+      hostName: row.host_name,
+      propertyName: row.property_name,
+      name: row.property_name,
+      location: row.location,
+      description: row.description,
+      price: row.price,
+      rooms: row.rooms,
+      phone: row.phone,
+      whatsapp: row.whatsapp,
+      instagram: row.instagram,
+      images: row.images || [],
+      image: row.images?.[0] || "",
+      video: row.video || "",
+      status: row.status,
+      rating: row.rating,
+      offerEnabled: row.offer_enabled,
+      offerTitle: row.offer_title,
+      offerValue: row.offer_value,
+      offerStartDate: row.offer_start_date,
+      offerEndDate: row.offer_end_date,
+      editPending: row.edit_pending,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      reviewedAt: row.reviewed_at
+    }));
+
+    res.json(properties);
+  } catch (error) {
+    console.error("Property listing error:", error.message);
+    res.status(500).json({
+      error: "Unable to load properties right now."
+    });
+  }
+});
+
+
+
+app.get("/api/properties/:id", async (req, res) => {
+  try {
+    const result = await db.query(
+      `SELECT * FROM public.properties
+       WHERE id = $1 AND status = 'approved'
+       LIMIT 1`,
+      [String(req.params.id)]
+    );
+
+    const row = result.rows[0];
+
+    if (!row) {
+      return res.status(404).json({ error: "Property not found." });
+    }
+
+    const property = {
+      id: row.id,
+      hostId: row.host_id,
+      hostName: row.host_name,
+      propertyName: row.property_name,
+      name: row.property_name,
+      location: row.location,
+      description: row.description,
+      price: row.price,
+      rooms: row.rooms,
+      phone: row.phone,
+      whatsapp: row.whatsapp,
+      instagram: row.instagram,
+      images: row.images || [],
+      image: row.images?.[0] || "",
+      video: row.video || "",
+      status: row.status,
+      rating: row.rating,
+      offerEnabled: row.offer_enabled,
+      offerTitle: row.offer_title,
+      offerValue: row.offer_value,
+      offerStartDate: row.offer_start_date,
+      offerEndDate: row.offer_end_date,
+      editPending: row.edit_pending,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      reviewedAt: row.reviewed_at
+    };
+
+    res.json(property);
+  } catch (error) {
+    console.error("Property lookup error:", error.message);
+    res.status(500).json({
+      error: "Unable to load property right now."
+    });
+  }
+});
+
+
+// ---------- HOST ----------
+
+
+
+app.post("/api/properties", auth, role("host"), upload.fields([
+  { name: "photos", maxCount: 5 },
+  { name: "video", maxCount: 1 }
+]), async (req, res, next) => {
+  const photos = req.files?.photos || [];
+  const video = req.files?.video?.[0];
+
+  const oversizedPhotos = photos.filter(
+    file => file.size > 2 * 1024 * 1024
   );
 
-  if (!property) return res.status(404).json({ error: "Property not found." });
-  if (!["booking", "tour", "inquiry"].includes(type)) {
-    return res.status(400).json({ error: "Invalid request type." });
+  if (oversizedPhotos.length > 0) {
+    const allFiles = [...photos, ...(video ? [video] : [])];
+    const fsPromises = require("node:fs/promises");
+
+    await Promise.all(
+      allFiles.map(file => fsPromises.unlink(file.path).catch(() => { }))
+    );
+
+    return res.status(400).json({
+      error: "Each photo must be 2 MB or smaller. Please upload smaller photos."
+    });
   }
 
-  const request = {
-    id: Date.now().toString(),
-    travelerId: req.session.user.id,
-    travelerName: req.session.user.name,
-    travelerEmail: req.session.user.email,
-    hostId: property.hostId,
-    propertyId: property.id,
-    propertyName: property.propertyName,
-    type,
-    checkIn: checkIn || "",
-    checkOut: checkOut || "",
-    guests: guests || "",
-    preferredDate: preferredDate || "",
-    preferredTime: preferredTime || "",
-    message: message || "",
-    status: "pending",
-    createdAt: new Date().toISOString()
-  };
+  next();
+}, async (req, res) => {
+  try {
+    const {
+      propertyName,
+      location,
+      price,
+      rooms,
+      description,
+      phone,
+      whatsapp,
+      instagram,
+      offerEnabled,
+      offerTitle,
+      offerValue,
+      offerStartDate,
+      offerEndDate
+    } = req.body;
 
-  requests.push(request);
-  writeJson(requestsFile, requests);
-  res.json({ request });
+    if (!propertyName || !location || !price || !rooms || !description) {
+      return res.status(400).json({
+        error: "Please complete all required property fields."
+      });
+    }
+
+    const photos = (req.files?.photos || []).map(
+      f => `/uploads/photos/${f.filename}`
+    );
+
+    const video = req.files?.video?.[0]
+      ? `/uploads/videos/${req.files.video[0].filename}`
+      : "";
+
+    const property = {
+      id: Date.now().toString(),
+      hostId: String(req.session.user.id),
+      hostName: req.session.user.name,
+      propertyName,
+      location,
+      price,
+      rooms,
+      description,
+      phone: phone || "",
+      whatsapp: whatsapp || phone || "",
+      instagram: instagram || "",
+      offerEnabled: offerEnabled === "on",
+      offerTitle: offerTitle || "",
+      offerValue: offerValue || "",
+      offerStartDate: offerStartDate || "",
+      offerEndDate: offerEndDate || "",
+      images: photos,
+      video,
+      status: "pending",
+      createdAt: new Date().toISOString()
+    };
+
+    await db.query(
+      `INSERT INTO public.properties (
+        id, host_id, host_name, property_name, location, description,
+        price, rooms, phone, whatsapp, instagram, images, video, status,
+        offer_enabled, offer_title, offer_value, offer_start_date,
+        offer_end_date, created_at
+      ) VALUES (
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+        $11, $12::jsonb, $13, $14, $15, $16, $17, $18, $19, $20
+      )`,
+      [
+        property.id,
+        property.hostId,
+        property.hostName,
+        property.propertyName,
+        property.location,
+        property.description,
+        Number(property.price),
+        Number(property.rooms),
+        property.phone,
+        property.whatsapp,
+        property.instagram,
+        JSON.stringify(property.images),
+        property.video,
+        property.status,
+        property.offerEnabled,
+        property.offerTitle,
+        property.offerValue,
+        property.offerStartDate || null,
+        property.offerEndDate || null,
+        property.createdAt
+      ]
+    );
+
+    res.json({ property });
+  } catch (error) {
+    console.error("Property creation error:", error.message);
+    res.status(500).json({
+      error: "Unable to create property right now."
+    });
+  }
 });
 
-app.get("/api/traveler/requests", auth, role("traveler"), (req, res) => {
-  res.json(requests.filter(r => r.travelerId === req.session.user.id));
+
+
+
+
+app.put("/api/properties/:id", auth, role("host"), upload.fields([
+  { name: "photos", maxCount: 5 },
+  { name: "video", maxCount: 1 }
+]), async (req, res) => {
+  const photos = req.files?.photos || [];
+  const videoFile = req.files?.video?.[0];
+
+  const oversizedPhotos = photos.filter(
+    file => file.size > 2 * 1024 * 1024
+  );
+
+  if (oversizedPhotos.length > 0) {
+    const fsPromises = require("node:fs/promises");
+    const allFiles = [...photos, ...(videoFile ? [videoFile] : [])];
+
+    await Promise.all(
+      allFiles.map(file => fsPromises.unlink(file.path).catch(() => { }))
+    );
+
+    return res.status(400).json({
+      error: "Each photo must be 2 MB or smaller. Please upload smaller photos."
+    });
+  }
+
+  try {
+    const result = await db.query(
+      `SELECT * FROM public.properties
+       WHERE id = $1 AND host_id = $2`,
+      [String(req.params.id), String(req.session.user.id)]
+    );
+
+    const row = result.rows[0];
+
+    if (!row) {
+      return res.status(404).json({ error: "Property not found." });
+    }
+
+    const property = {
+      id: row.id,
+      hostId: row.host_id,
+      hostName: row.host_name,
+      propertyName: row.property_name,
+      location: row.location,
+      price: row.price,
+      rooms: row.rooms,
+      description: row.description,
+      phone: row.phone,
+      whatsapp: row.whatsapp,
+      instagram: row.instagram,
+      images: row.images || [],
+      video: row.video || "",
+      offerEnabled: row.offer_enabled,
+      offerTitle: row.offer_title,
+      offerValue: row.offer_value,
+      offerStartDate: row.offer_start_date || "",
+      offerEndDate: row.offer_end_date || ""
+    };
+
+    const {
+      propertyName, location, price, rooms, description,
+      phone, whatsapp, instagram, offerEnabled, offerTitle,
+      offerValue, offerStartDate, offerEndDate
+    } = req.body;
+
+    if (!propertyName || !location || !price || !rooms || !description) {
+      return res.status(400).json({
+        error: "Please complete all required property fields."
+      });
+    }
+
+    const previousVersion = {
+      propertyName: property.propertyName,
+      location: property.location,
+      price: property.price,
+      rooms: property.rooms,
+      description: property.description,
+      phone: property.phone,
+      whatsapp: property.whatsapp,
+      instagram: property.instagram,
+      offerEnabled: property.offerEnabled,
+      offerTitle: property.offerTitle,
+      offerValue: property.offerValue,
+      offerStartDate: property.offerStartDate,
+      offerEndDate: property.offerEndDate,
+      images: property.images,
+      video: property.video
+    };
+
+    const newPhotos = (req.files?.photos || []).map(
+      f => `/uploads/photos/${f.filename}`
+    );
+
+    const newVideo = req.files?.video?.[0]
+      ? `/uploads/videos/${req.files.video[0].filename}`
+      : "";
+
+    const images = newPhotos.length ? newPhotos : property.images;
+    const video = newVideo || property.video;
+    const updatedAt = new Date().toISOString();
+
+    await db.query(
+      `UPDATE public.properties SET
+        property_name = $1,
+        location = $2,
+        price = $3,
+        rooms = $4,
+        description = $5,
+        phone = $6,
+        whatsapp = $7,
+        instagram = $8,
+        offer_enabled = $9,
+        offer_title = $10,
+        offer_value = $11,
+        offer_start_date = $12,
+        offer_end_date = $13,
+        images = $14::jsonb,
+        video = $15,
+        previous_version = $16::jsonb,
+        edit_pending = TRUE,
+        status = 'pending',
+        updated_at = $17
+       WHERE id = $18 AND host_id = $19`,
+      [
+        propertyName, location, Number(price), Number(rooms), description,
+        phone || "", whatsapp || phone || "", instagram || "",
+        offerEnabled === "on", offerTitle || "", offerValue || "",
+        offerStartDate || null, offerEndDate || null,
+        JSON.stringify(images), video, JSON.stringify(previousVersion),
+        updatedAt, String(req.params.id), String(req.session.user.id)
+      ]
+    );
+
+    res.json({
+      message: "Property updated and submitted for approval.",
+      property: {
+        ...property,
+        propertyName, location, price, rooms, description,
+        phone: phone || "",
+        whatsapp: whatsapp || phone || "",
+        instagram: instagram || "",
+        offerEnabled: offerEnabled === "on",
+        offerTitle: offerTitle || "",
+        offerValue: offerValue || "",
+        offerStartDate: offerStartDate || "",
+        offerEndDate: offerEndDate || "",
+        images, video,
+        previousVersion,
+        editPending: true,
+        status: "pending",
+        updatedAt
+      }
+    });
+  } catch (error) {
+    console.error("Property edit error:", error.message);
+    res.status(500).json({
+      error: "Unable to update property right now."
+    });
+  }
 });
+
+
+
+app.get("/api/host/properties", auth, role("host"), async (req, res) => {
+  try {
+    const result = await db.query(
+      `SELECT * FROM public.properties
+       WHERE host_id = $1
+       ORDER BY created_at DESC`,
+      [String(req.session.user.id)]
+    );
+
+    const properties = result.rows.map(row => ({
+      id: row.id,
+      hostId: row.host_id,
+      hostName: row.host_name,
+      propertyName: row.property_name,
+      name: row.property_name,
+      location: row.location,
+      description: row.description,
+      price: row.price,
+      rooms: row.rooms,
+      phone: row.phone,
+      whatsapp: row.whatsapp,
+      instagram: row.instagram,
+      images: row.images || [],
+      image: row.images?.[0] || "",
+      video: row.video || "",
+      status: row.status,
+      rating: row.rating,
+      offerEnabled: row.offer_enabled,
+      offerTitle: row.offer_title,
+      offerValue: row.offer_value,
+      offerStartDate: row.offer_start_date,
+      offerEndDate: row.offer_end_date,
+      previousVersion: row.previous_version,
+      editPending: row.edit_pending,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      reviewedAt: row.reviewed_at
+    }));
+
+    res.json(properties);
+  } catch (error) {
+    console.error("Host properties error:", error.message);
+    res.status(500).json({
+      error: "Unable to load your properties right now."
+    });
+  }
+});
+
+
+
+app.get("/api/host/requests", auth, role("host"), async (req, res) => {
+  try {
+    const result = await db.query(
+      `SELECT *
+       FROM public.requests
+       WHERE host_id = $1
+       ORDER BY created_at DESC`,
+      [String(req.session.user.id)]
+    );
+
+    const requests = result.rows.map(r => ({
+      id: r.id,
+      travelerId: r.traveler_id,
+      travelerName: r.traveler_name,
+      travelerEmail: r.traveler_email,
+      hostId: r.host_id,
+      propertyId: r.property_id,
+      propertyName: r.property_name,
+      type: r.type,
+      checkIn: r.check_in,
+      checkOut: r.check_out,
+      guests: r.guests,
+      preferredDate: r.preferred_date,
+      preferredTime: r.preferred_time,
+      message: r.message,
+      status: r.status,
+      createdAt: r.created_at
+    }));
+
+    res.json(requests);
+  } catch (error) {
+    console.error("Host requests error:", error.message);
+    res.status(500).json({
+      error: "Unable to load requests."
+    });
+  }
+});
+
+
+
+app.patch("/api/host/requests/:id", auth, role("host"), async (req, res) => {
+  try {
+    const newStatus = req.body.status;
+
+    if (!["accepted", "declined"].includes(newStatus)) {
+      return res.status(400).json({ error: "Invalid status." });
+    }
+
+    const result = await db.query(
+      `UPDATE public.requests
+       SET status = $1
+       WHERE id = $2 AND host_id = $3
+       RETURNING *`,
+      [
+        newStatus,
+        String(req.params.id),
+        String(req.session.user.id)
+      ]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: "Request not found." });
+    }
+
+    res.json({ request: result.rows[0] });
+  } catch (error) {
+    console.error("Host request update error:", error.message);
+    res.status(500).json({
+      error: "Unable to update the request right now."
+    });
+  }
+});
+
+
+// ---------- TRAVELER ----------
+
+app.post("/api/requests", auth, role("traveler"), async (req, res) => {
+  try {
+    const {
+      propertyId, type, checkIn, checkOut, guests,
+      preferredDate, preferredTime, message
+    } = req.body;
+
+    if (!["booking", "tour", "inquiry"].includes(type)) {
+      return res.status(400).json({ error: "Invalid request type." });
+    }
+
+    const result = await db.query(
+      `SELECT id, host_id, property_name, status
+       FROM public.properties
+       WHERE id = $1`,
+      [String(propertyId)]
+    );
+
+    const property = result.rows[0];
+
+    if (!property) {
+      return res.status(404).json({ error: "Property not found." });
+    }
+
+    if (property.status !== "approved") {
+      return res.status(400).json({
+        error: "This property is not currently available for requests."
+      });
+    }
+
+    if (!property.host_id) {
+      return res.status(400).json({
+        error: "This property cannot currently receive requests."
+      });
+    }
+
+    const request = {
+      id: Date.now().toString(),
+      travelerId: req.session.user.id,
+      travelerName: req.session.user.name,
+      travelerEmail: req.session.user.email,
+      hostId: property.host_id,
+      propertyId: property.id,
+      propertyName: property.property_name,
+      type,
+      checkIn: checkIn || "",
+      checkOut: checkOut || "",
+      guests: guests || "",
+      preferredDate: preferredDate || "",
+      preferredTime: preferredTime || "",
+      message: message || "",
+      status: "pending",
+      createdAt: new Date().toISOString()
+    };
+
+    await db.query(
+      `INSERT INTO public.requests (
+        id, traveler_id, traveler_name, traveler_email, host_id,
+        property_id, property_name, type, check_in, check_out, guests,
+        preferred_date, preferred_time, message, status, created_at
+      ) VALUES (
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+        $14, $15, $16
+      )`,
+      [
+        request.id, request.travelerId, request.travelerName,
+        request.travelerEmail, request.hostId, request.propertyId,
+        request.propertyName, request.type, request.checkIn || null,
+        request.checkOut || null, String(request.guests),
+        request.preferredDate || null, request.preferredTime,
+        request.message, request.status, request.createdAt
+      ]
+    );
+
+    res.json({ request });
+  } catch (error) {
+    console.error("Booking request error:", error.message);
+    res.status(500).json({
+      error: "Unable to submit your request right now."
+    });
+  }
+});
+
+
+
+app.get("/api/traveler/requests", auth, role("traveler"), async (req, res) => {
+  try {
+    const result = await db.query(
+      `SELECT *
+       FROM public.requests
+       WHERE traveler_id = $1
+       ORDER BY created_at DESC`,
+      [String(req.session.user.id)]
+    );
+
+    const requests = result.rows.map(r => ({
+      id: r.id,
+      travelerId: r.traveler_id,
+      travelerName: r.traveler_name,
+      travelerEmail: r.traveler_email,
+      hostId: r.host_id,
+      propertyId: r.property_id,
+      propertyName: r.property_name,
+      type: r.type,
+      checkIn: r.check_in,
+      checkOut: r.check_out,
+      guests: r.guests,
+      preferredDate: r.preferred_date,
+      preferredTime: r.preferred_time,
+      message: r.message,
+      status: r.status,
+      createdAt: r.created_at
+    }));
+
+    res.json(requests);
+  } catch (error) {
+    console.error("Traveler requests error:", error.message);
+    res.status(500).json({
+      error: "Unable to load requests."
+    });
+  }
+});
+
 
 // ---------- ADMIN ----------
-app.get("/api/admin/properties", auth, role("admin"), (req, res) => {
-  res.json(properties);
+
+app.get("/api/admin/properties", auth, role("admin"), async (req, res) => {
+  try {
+    const result = await db.query(
+      `SELECT * FROM public.properties
+       ORDER BY created_at DESC`
+    );
+
+    const properties = result.rows.map(row => ({
+      id: row.id,
+      hostId: row.host_id,
+      hostName: row.host_name,
+      propertyName: row.property_name,
+      name: row.property_name,
+      location: row.location,
+      description: row.description,
+      price: row.price,
+      rooms: row.rooms,
+      phone: row.phone,
+      whatsapp: row.whatsapp,
+      instagram: row.instagram,
+      images: row.images || [],
+      image: row.images?.[0] || "",
+      video: row.video || "",
+      status: row.status,
+      rating: row.rating,
+      offerEnabled: row.offer_enabled,
+      offerTitle: row.offer_title,
+      offerValue: row.offer_value,
+      offerStartDate: row.offer_start_date,
+      offerEndDate: row.offer_end_date,
+      previousVersion: row.previous_version,
+      editPending: row.edit_pending,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      reviewedAt: row.reviewed_at
+    }));
+
+    res.json(properties);
+  } catch (error) {
+    console.error("Admin properties error:", error.message);
+    res.status(500).json({
+      error: "Unable to load properties right now."
+    });
+  }
 });
 
 // ----------- BLOG IMAGE UPLOAD -----------
 
 const blogUpload = multer({
-    storage: multer.diskStorage({
-        destination: (req, file, cb) => {
+  storage: multer.diskStorage({
+    destination: (req, file, cb) => {
 
-            const blogDir = path.join(
-                UPLOAD_DIR,
-                "blog"
-            );
+      const blogDir = path.join(
+        UPLOAD_DIR,
+        "blog"
+      );
 
-            fs.mkdirSync(blogDir, {
-                recursive: true
-            });
+      fs.mkdirSync(blogDir, {
+        recursive: true
+      });
 
-            cb(null, blogDir);
-        },
-
-        filename: (req, file, cb) => {
-
-            const extension =
-                path.extname(file.originalname);
-
-            const filename =
-                `blog-${Date.now()}${extension}`;
-
-            cb(null, filename);
-        }
-    }),
-
-    fileFilter: (req, file, cb) => {
-
-        const allowedTypes = [
-            "image/jpeg",
-            "image/png",
-            "image/webp"
-        ];
-
-        if (!allowedTypes.includes(file.mimetype)) {
-            return cb(
-                new Error(
-                    "Only JPG, PNG and WEBP images are allowed."
-                )
-            );
-        }
-
-        cb(null, true);
+      cb(null, blogDir);
     },
 
-    limits: {
-        fileSize: 5 * 1024 * 1024
+    filename: (req, file, cb) => {
+
+      const extension =
+        path.extname(file.originalname);
+
+      const filename =
+        `blog-${Date.now()}${extension}`;
+
+      cb(null, filename);
     }
+  }),
+
+  fileFilter: (req, file, cb) => {
+
+    const allowedTypes = [
+      "image/jpeg",
+      "image/png",
+      "image/webp"
+    ];
+
+    if (!allowedTypes.includes(file.mimetype)) {
+      return cb(
+        new Error(
+          "Only JPG, PNG and WEBP images are allowed."
+        )
+      );
+    }
+
+    cb(null, true);
+  },
+
+  limits: {
+    fileSize: 5 * 1024 * 1024
+  }
 });
 
 
 app.post(
-    "/api/admin/blogs/upload-image",
-    auth,
-    role("admin"),
-    blogUpload.single("coverImage"),
-    (req, res) => {
+  "/api/admin/blogs/upload-image",
+  auth,
+  role("admin"),
+  blogUpload.single("coverImage"),
+  (req, res) => {
 
-        try {
+    try {
 
-            if (!req.file) {
-                return res.status(400).json({
-                    error: "No image uploaded."
-                });
-            }
+      if (!req.file) {
+        return res.status(400).json({
+          error: "No image uploaded."
+        });
+      }
 
-            res.json({
-                success: true,
-                imageUrl: `/uploads/blog/${req.file.filename}`
-            });
+      res.json({
+        success: true,
+        imageUrl: `/uploads/blog/${req.file.filename}`
+      });
 
-        } catch (error) {
+    } catch (error) {
 
-            console.error(
-                "Blog image upload error:",
-                error
-            );
+      console.error(
+        "Blog image upload error:",
+        error
+      );
 
-            res.status(500).json({
-                error: "Unable to upload image."
-            });
-        }
+      res.status(500).json({
+        error: "Unable to upload image."
+      });
     }
+  }
 );
 
 // ----------- ADMIN BLOG API -----------
 
-app.post("/api/admin/blogs", auth, role("admin"), (req, res) => {
-    try {
-        const blogs = JSON.parse(
-            fs.readFileSync(
-                path.join(__dirname, "data", "blogs.json"),
-                "utf8"
-            )
-        );
 
-        const {
-            title,
-            summary,
-            content,
-            coverImage,
-            category,
-            status
-        } = req.body;
+app.post("/api/admin/blogs", auth, role("admin"), async (req, res) => {
+  try {
+    const {
+      title,
+      summary,
+      content,
+      coverImage,
+      category,
+      status
+    } = req.body;
 
-        if (!title || !content) {
-            return res.status(400).json({
-                error: "Title and content are required."
-            });
-        }
-
-        const newBlog = {
-            id: `blog-${Date.now()}`,
-            title,
-            summary: summary || "",
-            content,
-            coverImage: coverImage || "",
-            category: category || "Travel",
-            status: status || "draft",
-            author: "HomeStay Gallery",
-            createdAt: new Date().toISOString()
-        };
-
-        blogs.push(newBlog);
-
-        fs.writeFileSync(
-            path.join(__dirname, "data", "blogs.json"),
-            JSON.stringify(blogs, null, 2)
-        );
-
-        res.status(201).json(newBlog);
-
-    } catch (error) {
-        console.error("Blog creation error:", error);
-        res.status(500).json({
-            error: "Unable to create blog."
-        });
+    if (!title || !content) {
+      return res.status(400).json({
+        error: "Title and content are required."
+      });
     }
+
+    const newBlog = {
+      id: `blog-${Date.now()}`,
+      title,
+      summary: summary || "",
+      content,
+      coverImage: coverImage || "",
+      category: category || "Travel",
+      status: status || "draft",
+      author: "HomeStay Gallery",
+      createdAt: new Date().toISOString()
+    };
+
+    await db.query(
+      `INSERT INTO public.blogs
+       (id, title, summary, content, cover_image, category, status, author, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [
+        newBlog.id,
+        newBlog.title,
+        newBlog.summary,
+        newBlog.content,
+        newBlog.coverImage,
+        newBlog.category,
+        newBlog.status,
+        newBlog.author,
+        newBlog.createdAt
+      ]
+    );
+
+    res.status(201).json(newBlog);
+  } catch (error) {
+    console.error("Blog creation error:", error.message);
+    res.status(500).json({
+      error: "Unable to create blog."
+    });
+  }
 });
 
 
-app.get("/api/admin/blogs", auth, role("admin"), (req, res) => {
-    try {
-        const blogs = JSON.parse(
-            fs.readFileSync(
-                path.join(__dirname, "data", "blogs.json"),
-                "utf8"
-            )
-        );
 
-        res.json(blogs);
 
-    } catch (error) {
-        console.error("Admin blog fetch error:", error);
-        res.status(500).json({
-            error: "Unable to load blogs."
-        });
+app.get("/api/admin/blogs", auth, role("admin"), async (req, res) => {
+  try {
+    const result = await db.query(
+      `SELECT id, title, summary, content, cover_image,
+                    category, status, author, created_at
+             FROM public.blogs
+             ORDER BY created_at DESC`
+    );
+
+    const blogs = result.rows.map(blog => ({
+      ...blog,
+      coverImage: blog.cover_image,
+      createdAt: blog.created_at
+    }));
+
+    res.json(blogs);
+  } catch (error) {
+    console.error("Admin blog fetch error:", error.message);
+    res.status(500).json({
+      error: "Unable to load blogs."
+    });
+  }
+});
+
+
+
+
+app.put("/api/admin/blogs/:id", auth, role("admin"), async (req, res) => {
+  try {
+    const {
+      title,
+      summary,
+      content,
+      coverImage,
+      category,
+      status,
+      author
+    } = req.body;
+
+    const result = await db.query(
+      `UPDATE public.blogs
+             SET title = COALESCE($1, title),
+                 summary = COALESCE($2, summary),
+                 content = COALESCE($3, content),
+                 cover_image = COALESCE($4, cover_image),
+                 category = COALESCE($5, category),
+                 status = COALESCE($6, status),
+                 author = COALESCE($7, author),
+                updated_at = NOW()
+             WHERE id = $8
+             RETURNING id, title, summary, content, cover_image,
+                       category, status, author, created_at, updated_at`,
+      [
+        title ?? null,
+        summary ?? null,
+        content ?? null,
+        coverImage ?? null,
+        category ?? null,
+        status ?? null,
+        author ?? null,
+        req.params.id
+      ]
+    );
+
+    if (result.rowCount === 0) {
+      return res.status(404).json({
+        error: "Blog post not found."
+      });
     }
+
+    const blog = result.rows[0];
+
+    res.json({
+      ...blog,
+      coverImage: blog.cover_image,
+      createdAt: blog.created_at
+    });
+  } catch (error) {
+    console.error("Blog update error:", error.message);
+    res.status(500).json({
+      error: "Unable to update blog."
+    });
+  }
 });
 
 
-app.put("/api/admin/blogs/:id", auth, role("admin"), (req, res) => {
-    try {
-        const blogs = JSON.parse(
-            fs.readFileSync(
-                path.join(__dirname, "data", "blogs.json"),
-                "utf8"
-            )
-        );
 
-        const index = blogs.findIndex(
-            blog => blog.id === req.params.id
-        );
 
-        if (index === -1) {
-            return res.status(404).json({
-                error: "Blog post not found."
-            });
-        }
+app.delete("/api/admin/blogs/:id", auth, role("admin"), async (req, res) => {
+  try {
+    const result = await db.query(
+      `DELETE FROM public.blogs
+             WHERE id = $1
+             RETURNING id`,
+      [req.params.id]
+    );
 
-        blogs[index] = {
-            ...blogs[index],
-            ...req.body,
-            id: blogs[index].id
-        };
-
-        fs.writeFileSync(
-            path.join(__dirname, "data", "blogs.json"),
-            JSON.stringify(blogs, null, 2)
-        );
-
-        res.json(blogs[index]);
-
-    } catch (error) {
-        console.error("Blog update error:", error);
-        res.status(500).json({
-            error: "Unable to update blog."
-        });
+    if (result.rowCount === 0) {
+      return res.status(404).json({
+        error: "Blog post not found."
+      });
     }
+
+    res.json({
+      success: true
+    });
+  } catch (error) {
+    console.error("Blog deletion error:", error.message);
+    res.status(500).json({
+      error: "Unable to delete blog."
+    });
+  }
 });
 
 
-app.delete("/api/admin/blogs/:id", auth, role("admin"), (req, res) => {
-    try {
-        const blogs = JSON.parse(
-            fs.readFileSync(
-                path.join(__dirname, "data", "blogs.json"),
-                "utf8"
-            )
-        );
 
-        const filteredBlogs = blogs.filter(
-            blog => blog.id !== req.params.id
-        );
+app.patch("/api/admin/properties/:id", auth, role("admin"), async (req, res) => {
+  try {
+    const result = await db.query(
+      "SELECT * FROM public.properties WHERE id = $1",
+      [String(req.params.id)]
+    );
 
-        if (filteredBlogs.length === blogs.length) {
-            return res.status(404).json({
-                error: "Blog post not found."
-            });
-        }
+    const row = result.rows[0];
 
-        fs.writeFileSync(
-            path.join(__dirname, "data", "blogs.json"),
-            JSON.stringify(filteredBlogs, null, 2)
-        );
-
-        res.json({
-            success: true
-        });
-
-    } catch (error) {
-        console.error("Blog deletion error:", error);
-        res.status(500).json({
-            error: "Unable to delete blog."
-        });
+    if (!row) {
+      return res.status(404).json({ error: "Property not found." });
     }
+
+    const newStatus = req.body.status;
+
+    if (!["approved", "rejected", "pending"].includes(newStatus)) {
+      return res.status(400).json({ error: "Invalid status." });
+    }
+
+    const reviewedAt = new Date().toISOString();
+    const previousVersion = row.previous_version;
+    let updated;
+
+    if (
+      row.edit_pending === true &&
+      newStatus === "rejected" &&
+      previousVersion
+    ) {
+      updated = await db.query(
+        `UPDATE public.properties SET
+          property_name = $1, location = $2, price = $3, rooms = $4,
+          description = $5, phone = $6, whatsapp = $7, instagram = $8,
+          images = $9::jsonb, video = $10,
+          offer_enabled = $11, offer_title = $12, offer_value = $13,
+          offer_start_date = $14, offer_end_date = $15,
+          status = 'approved', edit_pending = FALSE,
+          previous_version = NULL, reviewed_at = $16
+         WHERE id = $17 RETURNING *`,
+        [
+          previousVersion.propertyName || row.property_name,
+          previousVersion.location || row.location,
+          Number(previousVersion.price ?? row.price),
+          Number(previousVersion.rooms ?? row.rooms),
+          previousVersion.description ?? row.description,
+          previousVersion.phone ?? row.phone,
+          previousVersion.whatsapp ?? row.whatsapp,
+          previousVersion.instagram ?? row.instagram,
+          JSON.stringify(previousVersion.images ?? row.images ?? []),
+          previousVersion.video ?? row.video,
+          previousVersion.offerEnabled ?? row.offer_enabled,
+          previousVersion.offerTitle ?? row.offer_title,
+          previousVersion.offerValue ?? row.offer_value,
+          previousVersion.offerStartDate || null,
+          previousVersion.offerEndDate || null,
+          reviewedAt,
+          String(req.params.id)
+        ]
+      );
+
+      return res.json({
+        property: updated.rows[0],
+        message: "Changes rejected. Previous approved version restored."
+      });
+    }
+
+    updated = await db.query(
+      `UPDATE public.properties SET
+        status = $1,
+        edit_pending = CASE
+          WHEN $1 = 'approved' AND edit_pending THEN FALSE
+          ELSE edit_pending
+        END,
+        previous_version = CASE
+          WHEN $1 = 'approved' AND edit_pending THEN NULL
+          ELSE previous_version
+        END,
+        reviewed_at = $2
+       WHERE id = $3
+       RETURNING *`,
+      [newStatus, reviewedAt, String(req.params.id)]
+    );
+
+    res.json({
+      property: updated.rows[0],
+      message: row.edit_pending && newStatus === "approved"
+        ? "Property changes approved successfully."
+        : undefined
+    });
+  } catch (error) {
+    console.error("Admin property review error:", error.message);
+    res.status(500).json({
+      error: "Unable to review property right now."
+    });
+  }
 });
 
-app.patch("/api/admin/properties/:id", auth, role("admin"), (req, res) => {
-  const property = properties.find(
-    p => String(p.id) === String(req.params.id)
-  );
 
-  if (!property) {
-    return res.status(404).json({
-      error: "Property not found."
+
+app.delete("/api/admin/properties/:id", auth, role("admin"), async (req, res) => {
+  try {
+    const result = await db.query(
+      `DELETE FROM public.properties
+       WHERE id = $1
+       RETURNING id, property_name, location`,
+      [req.params.id]
+    );
+
+    if (result.rowCount === 0) {
+      return res.status(404).json({
+        error: "Property not found."
+      });
+    }
+
+    res.json({
+      message: "Property deleted successfully.",
+      property: result.rows[0]
+    });
+  } catch (error) {
+    console.error("Property deletion error:", error.message);
+    res.status(500).json({
+      error: "Unable to delete property."
     });
   }
-
-  const newStatus = req.body.status;
-
-  if (!["approved", "rejected", "pending"].includes(newStatus)) {
-    return res.status(400).json({
-      error: "Invalid status."
-    });
-  }
-
-  /*
-   * If this is an edited version and the admin rejects it,
-   * restore the previously approved version.
-   */
-  if (
-    property.editPending === true &&
-    newStatus === "rejected" &&
-    property.previousVersion
-  ) {
-    const previousVersion = property.previousVersion;
-
-    Object.assign(property, previousVersion);
-
-    property.status = "approved";
-    property.editPending = false;
-    delete property.previousVersion;
-
-    property.reviewedAt = new Date().toISOString();
-
-    writeJson(propertiesFile, properties);
-
-    return res.json({
-      property,
-      message: "Changes rejected. Previous approved version restored."
-    });
-  }
-
-  /*
-   * If an edited version is approved,
-   * keep the edited data and remove the backup.
-   */
-  if (
-    property.editPending === true &&
-    newStatus === "approved"
-  ) {
-    property.status = "approved";
-    property.editPending = false;
-    delete property.previousVersion;
-
-    property.reviewedAt = new Date().toISOString();
-
-    writeJson(propertiesFile, properties);
-
-    return res.json({
-      property,
-      message: "Property changes approved successfully."
-    });
-  }
-
-  /*
-   * Normal approval/rejection for new properties.
-   */
-  property.status = newStatus;
-  property.reviewedAt = new Date().toISOString();
-
-  writeJson(propertiesFile, properties);
-
-  res.json({
-    property
-  });
 });
 
-app.delete("/api/admin/properties/:id", auth, role("admin"), (req, res) => {
-  const index = properties.findIndex(
-    p => String(p.id) === String(req.params.id)
-  );
 
-  if (index === -1) {
-    return res.status(404).json({
-      error: "Property not found."
+
+app.get("/api/admin/requests", auth, role("admin"), async (req, res) => {
+  try {
+    const result = await db.query(
+      `SELECT *
+       FROM public.requests
+       ORDER BY created_at DESC`
+    );
+
+    const requests = result.rows.map(r => ({
+      id: r.id,
+      travelerId: r.traveler_id,
+      travelerName: r.traveler_name,
+      travelerEmail: r.traveler_email,
+      hostId: r.host_id,
+      propertyId: r.property_id,
+      propertyName: r.property_name,
+      type: r.type,
+      checkIn: r.check_in,
+      checkOut: r.check_out,
+      guests: r.guests,
+      preferredDate: r.preferred_date,
+      preferredTime: r.preferred_time,
+      message: r.message,
+      status: r.status,
+      createdAt: r.created_at
+    }));
+
+    res.json(requests);
+  } catch (error) {
+    console.error("Admin requests error:", error.message);
+    res.status(500).json({
+      error: "Unable to load requests."
     });
   }
-
-  const deletedProperty = properties[index];
-
-  properties.splice(index, 1);
-
-  writeJson(propertiesFile, properties);
-
-  res.json({
-    message: "Property deleted successfully.",
-    property: deletedProperty
-  });
 });
 
-app.get("/api/admin/requests", auth, role("admin"), (req, res) => {
-  res.json(requests);
-});
 
 app.listen(PORT, () => {
   console.log(`HSG running at http://localhost:${PORT}`);
