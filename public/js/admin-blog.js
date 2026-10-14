@@ -4,6 +4,14 @@ function showBlogForm(blog = null) {
 
     editingBlogId = blog ? blog.id : null;
 
+    const existingImages = [
+        ...new Set([
+            ...(blog?.coverImage ? [blog.coverImage] : []),
+            ...(Array.isArray(blog?.images) ? blog.images : [])
+        ])
+    ];
+
+
     document.getElementById("blogForm").innerHTML = `
         <div class="admin-blog-form">
 
@@ -47,29 +55,31 @@ function showBlogForm(blog = null) {
         type="file"
         id="blogCoverImage"
         accept="image/jpeg,image/png,image/webp"
+        multiple
     >
 
     <small>
         JPG, PNG or WEBP — maximum 5 MB
     </small>
 
-    ${blog && blog.coverImage
+    
+
+${existingImages.length
             ? `
-                <div style="margin-top: 10px;">
-                    <img
-                        src="${escapeAttribute(blog.coverImage)}"
-                        alt="Current cover image"
-                        style="
-                            width: 220px;
-                            height: 130px;
-                            object-fit: cover;
-                            border-radius: 8px;
-                        "
-                    >
-                </div>
-              `
+        <div style="display:flex; flex-wrap:wrap; gap:10px; margin-top:10px;">
+            ${existingImages.map((url, index) => `
+                <img
+                    src="${escapeAttribute(url)}"
+                    alt="Blog image ${index + 1}"
+                    style="width:140px;height:100px;object-fit:cover;border-radius:8px;"
+                >
+            `).join("")}
+        </div>
+      `
             : ""
         }
+
+
 </label>
 
             <label>
@@ -105,10 +115,46 @@ function showBlogForm(blog = null) {
         </div>
     `;
 
+    
     if (blog) {
         document.getElementById("blogStatus").value = blog.status;
     }
+
+    const imageInput = document.getElementById("blogCoverImage");
+
+    if (imageInput) {
+        imageInput.addEventListener("change", () => {
+            const preview = imageInput
+                .closest("label")
+                .querySelector("div");
+
+            if (!preview) return;
+
+            preview.innerHTML = `
+                <p><strong>Existing photos</strong></p>
+                <div style="display:flex;flex-wrap:wrap;gap:10px;">
+                    ${existingImages.map((url, index) => `
+                        <img
+                            src="${escapeAttribute(url)}"
+                            alt="Existing photo ${index + 1}"
+                            style="width:140px;height:100px;object-fit:cover;border-radius:8px;"
+                        >
+                    `).join("")}
+
+                    ${Array.from(imageInput.files).map((file, index) => `
+                        <img
+                            src="${URL.createObjectURL(file)}"
+                            alt="New photo ${index + 1}"
+                            style="width:140px;height:100px;object-fit:cover;border-radius:8px;"
+                        >
+                    `).join("")}
+                </div>
+            `;
+        });
+    }
 }
+
+
 
 
 async function loadAdminBlogs() {
@@ -182,25 +228,14 @@ async function loadAdminBlogs() {
 }
 
 
+
 async function saveBlog() {
-
-    const title =
-        document.getElementById("blogTitle").value.trim();
-
-    const summary =
-        document.getElementById("blogSummary").value.trim();
-
-    const category =
-        document.getElementById("blogCategory").value.trim();
-
-    const content =
-        document.getElementById("blogContent").value.trim();
-
-    const status =
-        document.getElementById("blogStatus").value;
-
-    const imageInput =
-        document.getElementById("blogCoverImage");
+    const title = document.getElementById("blogTitle").value.trim();
+    const summary = document.getElementById("blogSummary").value.trim();
+    const category = document.getElementById("blogCategory").value.trim();
+    const content = document.getElementById("blogContent").value.trim();
+    const status = document.getElementById("blogStatus").value;
+    const imageInput = document.getElementById("blogCoverImage");
 
     if (!title || !content) {
         alert("Title and content are required.");
@@ -208,20 +243,43 @@ async function saveBlog() {
     }
 
     try {
+        let existingBlog = null;
 
-        let coverImage = "";
+        // Load the existing blog when editing.
+        if (editingBlogId) {
+            const blogsResponse = await fetch("/api/admin/blogs");
 
-        /*
-         * Upload cover image if selected
-         */
+            if (!blogsResponse.ok) {
+                throw new Error("Unable to load existing blog.");
+            }
+
+            const blogs = await blogsResponse.json();
+
+            existingBlog = blogs.find(
+                blog => blog.id === editingBlogId
+            );
+
+            if (!existingBlog) {
+                throw new Error("Blog post not found.");
+            }
+        }
+
+        // Preserve existing images.
+        const images = Array.isArray(existingBlog?.images)
+            ? [...existingBlog.images]
+            : existingBlog?.coverImage
+                ? [existingBlog.coverImage]
+                : [];
+
+        let coverImage = existingBlog?.coverImage || "";
+
+        // Upload all newly selected images.
         if (imageInput && imageInput.files.length > 0) {
-
             const formData = new FormData();
 
-            formData.append(
-                "coverImage",
-                imageInput.files[0]
-            );
+            for (const file of imageInput.files) {
+                formData.append("images", file);
+            }
 
             const uploadResponse = await fetch(
                 "/api/admin/blogs/upload-image",
@@ -231,48 +289,32 @@ async function saveBlog() {
                 }
             );
 
-            const uploadResult =
-                await uploadResponse.json();
+            const uploadResult = await uploadResponse.json();
 
             if (!uploadResponse.ok) {
                 throw new Error(
-                    uploadResult.error ||
-                    "Unable to upload image."
+                    uploadResult.error || "Unable to upload images."
                 );
             }
 
-            coverImage =
-                uploadResult.imageUrl;
+            if (Array.isArray(uploadResult.imageUrls)) {
+                images.push(...uploadResult.imageUrls);
+            }
 
-        }
-
-        /*
-         * Keep existing image when editing
-         */
-        if (!coverImage && editingBlogId) {
-
-            const blogsResponse =
-                await fetch("/api/admin/blogs");
-
-            const blogs =
-                await blogsResponse.json();
-
-            const existingBlog =
-                blogs.find(
-                    blog => blog.id === editingBlogId
-                );
-
-            if (existingBlog) {
-                coverImage =
-                    existingBlog.coverImage || "";
+            // Use the first uploaded image as the cover for a new blog.
+            if (uploadResult.imageUrls?.length) {
+                coverImage = uploadResult.imageUrls[0];
             }
         }
+
+        const uniqueImages = [...new Set(images)];
 
         const data = {
             title,
             summary,
             category,
             coverImage,
+            images: uniqueImages,
             content,
             status
         };
@@ -281,9 +323,7 @@ async function saveBlog() {
             ? `/api/admin/blogs/${editingBlogId}`
             : "/api/admin/blogs";
 
-        const method = editingBlogId
-            ? "PUT"
-            : "POST";
+        const method = editingBlogId ? "PUT" : "POST";
 
         const response = await fetch(url, {
             method,
@@ -293,14 +333,10 @@ async function saveBlog() {
             body: JSON.stringify(data)
         });
 
-        const result =
-            await response.json();
+        const result = await response.json();
 
         if (!response.ok) {
-            throw new Error(
-                result.error ||
-                "Unable to save blog."
-            );
+            throw new Error(result.error || "Unable to save blog.");
         }
 
         alert(
@@ -310,23 +346,15 @@ async function saveBlog() {
         );
 
         editingBlogId = null;
-
-        document.getElementById(
-            "blogForm"
-        ).innerHTML = "";
+        document.getElementById("blogForm").innerHTML = "";
 
         loadAdminBlogs();
-
     } catch (error) {
-
-        console.error(
-            "Save blog error:",
-            error
-        );
-
+        console.error("Save blog error:", error);
         alert(error.message);
     }
 }
+
 
 
 async function editBlog(id) {

@@ -19,13 +19,6 @@ npm start
 
 Open http://localhost:3000
 
-## Accounts
-
-Admin:
-- Email: admin@angan.com
-- Password: ChangeMe123!
-
-Change the admin password and SESSION_SECRET before production.
 
 ## Public URLs
 

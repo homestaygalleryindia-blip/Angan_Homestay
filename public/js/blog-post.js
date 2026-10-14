@@ -1,5 +1,5 @@
-async function loadBlogPost() {
 
+async function loadBlogPost() {
     const container = document.getElementById("blogPost");
 
     const params = new URLSearchParams(window.location.search);
@@ -14,7 +14,6 @@ async function loadBlogPost() {
     }
 
     try {
-
         const response = await fetch(
             `/api/blogs/${encodeURIComponent(blogId)}`
         );
@@ -27,18 +26,32 @@ async function loadBlogPost() {
 
         document.title = `${blog.title} — HomeStay Gallery`;
 
-        container.innerHTML = `
+        // Collect the cover photo and all gallery photos.
+        const blogImages = [
+            ...new Set([
+                ...(blog.coverImage ? [blog.coverImage] : []),
+                ...(Array.isArray(blog.images) ? blog.images : [])
+            ])
+        ].filter(url => typeof url === "string" && url.trim());
 
-            ${
-                blog.coverImage
-                    ? `
-                        <img
-                            src="${blog.coverImage}"
-                            alt="${escapeBlogText(blog.title)}"
-                            class="blog-post-image"
-                        >
-                      `
-                    : ""
+        container.innerHTML = `
+            
+
+            ${blogImages.length > 1
+                ? `
+                        
+<div class="blog-photo-gallery">
+    ${blogImages.map((url, index) => `
+        <img
+            src="${escapeBlogText(url)}"
+            alt="${escapeBlogText(blog.title)} photo ${index + 1}"
+            class="blog-gallery-image"
+        >
+    `).join("")}
+</div>
+
+                    `
+                : ""
             }
 
             <p class="blog-category">
@@ -53,39 +66,33 @@ async function loadBlogPost() {
                 ${new Date(blog.createdAt).toLocaleDateString()}
             </p>
 
-            ${
-                blog.summary
-                    ? `
+            ${blog.summary
+                ? `
                         <p class="blog-summary">
                             ${escapeBlogText(blog.summary)}
                         </p>
-                      `
-                    : ""
+                    `
+                : ""
             }
 
             <div class="blog-post-content">
                 ${blog.content}
             </div>
-
         `;
 
     } catch (error) {
-
         console.error("Blog post error:", error);
 
         container.innerHTML = `
             <h1>Blog post not found.</h1>
-
             <p>
                 This blog post may have been removed or is no longer published.
             </p>
-
-            <a href="/blog.html">
-                ← Back to Blog
-            </a>
+            <a href="/blog.html">← Back to Blog</a>
         `;
     }
 }
+
 
 
 function escapeBlogText(value) {

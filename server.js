@@ -377,11 +377,11 @@ app.get("/api/blogs", async (req, res) => {
 app.get("/api/blogs/:id", async (req, res) => {
   try {
     const result = await db.query(
-      `SELECT id, title, summary, content, cover_image,
-                    category, status, author, created_at
-             FROM public.blogs
-             WHERE id = $1 AND status = 'published'
-             LIMIT 1`,
+      `SELECT id, title, summary, content, cover_image, images,
+       category, status, author, created_at, updated_at
+FROM public.blogs
+WHERE id = $1 AND status = 'published'
+LIMIT 1`,
       [req.params.id]
     );
 
@@ -396,6 +396,12 @@ app.get("/api/blogs/:id", async (req, res) => {
     res.json({
       ...blog,
       coverImage: blog.cover_image,
+      images: [
+        ...new Set([
+          ...(blog.cover_image ? [blog.cover_image] : []),
+          ...(Array.isArray(blog.images) ? blog.images : [])
+        ])
+      ],
       createdAt: blog.created_at
     });
 
@@ -1189,40 +1195,48 @@ app.post(
   "/api/admin/blogs/upload-image",
   auth,
   role("admin"),
-  blogUpload.single("coverImage"),
+  blogUpload.array("images", 6),
   async (req, res) => {
     try {
-      if (!req.file) {
+      if (!req.files || req.files.length === 0) {
         return res.status(400).json({
-          error: "No image uploaded."
+          error: "No images uploaded."
         });
       }
 
-      const extension = path.extname(req.file.originalname).toLowerCase();
-      const filename = `blog-${Date.now()}-${Math.random().toString(36).slice(2)}${extension}`;
 
-      const { error } = await supabase.storage
-        .from("blog-images")
-        .upload(filename, req.file.buffer, {
-          contentType: req.file.mimetype,
-          upsert: false
-        });
+      const imageUrls = [];
 
-      if (error) {
-        console.error("Supabase blog upload error:", error.message);
-        return res.status(500).json({
-          error: "Unable to upload image."
-        });
+      for (const file of req.files) {
+        const extension = path.extname(file.originalname).toLowerCase();
+        const filename = `blog-${Date.now()}-${Math.random().toString(36).slice(2)}${extension}`;
+
+        const { error } = await supabase.storage
+          .from("blog-images")
+          .upload(filename, file.buffer, {
+            contentType: file.mimetype,
+            upsert: false
+          });
+
+        if (error) {
+          console.error("Supabase blog upload error:", error.message);
+          return res.status(500).json({
+            error: "Unable to upload image."
+          });
+        }
+
+        const { data } = supabase.storage
+          .from("blog-images")
+          .getPublicUrl(filename);
+
+        imageUrls.push(data.publicUrl);
       }
-
-      const { data } = supabase.storage
-        .from("blog-images")
-        .getPublicUrl(filename);
 
       return res.json({
         success: true,
-        imageUrl: data.publicUrl
+        imageUrls
       });
+
     } catch (error) {
       console.error("Blog image upload error:", error);
       return res.status(500).json({
@@ -1235,6 +1249,7 @@ app.post(
 // ----------- ADMIN BLOG API -----------
 
 
+
 app.post("/api/admin/blogs", auth, role("admin"), async (req, res) => {
   try {
     const {
@@ -1242,6 +1257,7 @@ app.post("/api/admin/blogs", auth, role("admin"), async (req, res) => {
       summary,
       content,
       coverImage,
+      images,
       category,
       status
     } = req.body;
@@ -1252,12 +1268,25 @@ app.post("/api/admin/blogs", auth, role("admin"), async (req, res) => {
       });
     }
 
+    const imageList = Array.isArray(images)
+      ? [...new Set(images.filter(
+        image => typeof image === "string" && image.trim()
+      ))]
+      : [];
+
+    const finalCoverImage = coverImage || imageList[0] || "";
+
+    if (finalCoverImage && !imageList.includes(finalCoverImage)) {
+      imageList.unshift(finalCoverImage);
+    }
+
     const newBlog = {
       id: `blog-${Date.now()}`,
       title,
       summary: summary || "",
       content,
-      coverImage: coverImage || "",
+      coverImage: finalCoverImage,
+      images: imageList,
       category: category || "Travel",
       status: status || "draft",
       author: "HomeStay Gallery",
@@ -1266,14 +1295,15 @@ app.post("/api/admin/blogs", auth, role("admin"), async (req, res) => {
 
     await db.query(
       `INSERT INTO public.blogs
-       (id, title, summary, content, cover_image, category, status, author, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+       (id, title, summary, content, cover_image, images, category, status, author, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10)`,
       [
         newBlog.id,
         newBlog.title,
         newBlog.summary,
         newBlog.content,
         newBlog.coverImage,
+        JSON.stringify(newBlog.images),
         newBlog.category,
         newBlog.status,
         newBlog.author,
@@ -1293,20 +1323,37 @@ app.post("/api/admin/blogs", auth, role("admin"), async (req, res) => {
 
 
 
+
+
 app.get("/api/admin/blogs", auth, role("admin"), async (req, res) => {
   try {
-    const result = await db.query(
-      `SELECT id, title, summary, content, cover_image,
-                    category, status, author, created_at
-             FROM public.blogs
-             ORDER BY created_at DESC`
-    );
+    const result = await db.query(`
+      SELECT id, title, summary, content, cover_image, images,
+             category, status, author, created_at, updated_at
+      FROM public.blogs
+      ORDER BY created_at DESC
+    `);
 
-    const blogs = result.rows.map(blog => ({
-      ...blog,
-      coverImage: blog.cover_image,
-      createdAt: blog.created_at
-    }));
+    const blogs = result.rows.map(blog => {
+      const images = Array.isArray(blog.images)
+        ? blog.images
+        : [];
+
+      const allImages = [
+        ...new Set([
+          ...(blog.cover_image ? [blog.cover_image] : []),
+          ...images
+        ])
+      ];
+
+      return {
+        ...blog,
+        coverImage: blog.cover_image,
+        images: allImages,
+        createdAt: blog.created_at,
+        updatedAt: blog.updated_at
+      };
+    });
 
     res.json(blogs);
   } catch (error) {
@@ -1320,6 +1367,8 @@ app.get("/api/admin/blogs", auth, role("admin"), async (req, res) => {
 
 
 
+
+
 app.put("/api/admin/blogs/:id", auth, role("admin"), async (req, res) => {
   try {
     const {
@@ -1327,29 +1376,78 @@ app.put("/api/admin/blogs/:id", auth, role("admin"), async (req, res) => {
       summary,
       content,
       coverImage,
+      images,
       category,
       status,
       author
     } = req.body;
 
+    // Fetch the existing blog and its images.
+    const existingResult = await db.query(
+      `SELECT cover_image, images
+       FROM public.blogs
+       WHERE id = $1`,
+      [req.params.id]
+    );
+
+    if (existingResult.rowCount === 0) {
+      return res.status(404).json({
+        error: "Blog post not found."
+      });
+    }
+
+    const existingBlog = existingResult.rows[0];
+
+    const existingImages = Array.isArray(existingBlog.images)
+      ? existingBlog.images
+      : [];
+
+    // Include the old cover image for compatibility.
+    if (
+      existingBlog.cover_image &&
+      !existingImages.includes(existingBlog.cover_image)
+    ) {
+      existingImages.unshift(existingBlog.cover_image);
+    }
+
+    // Append incoming images without removing existing ones.
+    const incomingImages = Array.isArray(images)
+      ? images.filter(
+        image => typeof image === "string" && image.trim()
+      )
+      : [];
+
+    const mergedImages = [
+      ...new Set([...existingImages, ...incomingImages])
+    ];
+
+    const finalCoverImage =
+      coverImage || existingBlog.cover_image || mergedImages[0] || "";
+
+    if (finalCoverImage && !mergedImages.includes(finalCoverImage)) {
+      mergedImages.unshift(finalCoverImage);
+    }
+
     const result = await db.query(
       `UPDATE public.blogs
-             SET title = COALESCE($1, title),
-                 summary = COALESCE($2, summary),
-                 content = COALESCE($3, content),
-                 cover_image = COALESCE($4, cover_image),
-                 category = COALESCE($5, category),
-                 status = COALESCE($6, status),
-                 author = COALESCE($7, author),
-                updated_at = NOW()
-             WHERE id = $8
-             RETURNING id, title, summary, content, cover_image,
-                       category, status, author, created_at, updated_at`,
+       SET title = COALESCE($1, title),
+           summary = COALESCE($2, summary),
+           content = COALESCE($3, content),
+           cover_image = $4,
+           images = $5::jsonb,
+           category = COALESCE($6, category),
+           status = COALESCE($7, status),
+           author = COALESCE($8, author),
+           updated_at = NOW()
+       WHERE id = $9
+       RETURNING id, title, summary, content, cover_image, images,
+                 category, status, author, created_at, updated_at`,
       [
         title ?? null,
         summary ?? null,
         content ?? null,
-        coverImage ?? null,
+        finalCoverImage,
+        JSON.stringify(mergedImages),
         category ?? null,
         status ?? null,
         author ?? null,
@@ -1357,17 +1455,12 @@ app.put("/api/admin/blogs/:id", auth, role("admin"), async (req, res) => {
       ]
     );
 
-    if (result.rowCount === 0) {
-      return res.status(404).json({
-        error: "Blog post not found."
-      });
-    }
-
     const blog = result.rows[0];
 
     res.json({
       ...blog,
       coverImage: blog.cover_image,
+      images: Array.isArray(blog.images) ? blog.images : [],
       createdAt: blog.created_at
     });
   } catch (error) {
@@ -1377,6 +1470,7 @@ app.put("/api/admin/blogs/:id", auth, role("admin"), async (req, res) => {
     });
   }
 });
+
 
 
 

@@ -3083,3 +3083,38 @@ textarea {
     border-radius: 8px;
     border: 1px solid #ddd;
 }
+.blog-photo-gallery img {
+    width: 100%;
+    height: 180px;
+    object-fit: cover;
+    display: block;
+    border-radius: 8px;
+}
+
+@media (max-width: 768px) {
+    .blog-photo-gallery {
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    }
+}
+
+.blog-photo-gallery {
+    display: grid !important;
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+    gap: 14px;
+    margin: 20px 0;
+}
+
+.blog-photo-gallery .blog-gallery-image {
+    width: 100% !important;
+    height: 200px !important;
+    min-width: 0;
+    object-fit: cover !important;
+    display: block;
+    border-radius: 8px;
+}
+
+@media (max-width: 768px) {
+    .blog-photo-gallery {
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    }
+}
