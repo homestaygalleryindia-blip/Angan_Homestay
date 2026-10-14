@@ -184,11 +184,23 @@ app.post("/api/login", async (req, res) => {
       [cleanEmail]
     );
 
+
     const user = result.rows[0];
+
+    console.log("Login email found:", !!user);
+    console.log("Password hash present:", !!user?.password);
+
+    if (user) {
+      console.log(
+        "Password matches:",
+        await bcrypt.compare(password, user.password)
+      );
+    }
 
     if (!user || !(await bcrypt.compare(password, user.password))) {
       return res.status(401).json({ error: "Invalid email or password." });
     }
+
 
     req.session.user = {
       id: user.id,
@@ -747,16 +759,43 @@ app.put("/api/properties/:id", auth, role("host"), upload.fields([
       video: property.video
     };
 
-    const newPhotos = (req.files?.photos || []).map(
-      f => `/uploads/photos/${f.filename}`
+
+    const uploadedPaths = [];
+
+    const uploadToStorage = async file => {
+      const extension = path.extname(file.originalname).toLowerCase();
+      const filename =
+        `${Date.now()}-${Math.random().toString(36).slice(2)}${extension}`;
+
+      const { error } = await supabase.storage
+        .from("property-media")
+        .upload(filename, file.buffer, {
+          contentType: file.mimetype,
+          upsert: false
+        });
+
+      if (error) throw error;
+
+      uploadedPaths.push(filename);
+
+      const { data } = supabase.storage
+        .from("property-media")
+        .getPublicUrl(filename);
+
+      return data.publicUrl;
+    };
+
+    const newPhotos = await Promise.all(
+      (req.files?.photos || []).map(uploadToStorage)
     );
 
     const newVideo = req.files?.video?.[0]
-      ? `/uploads/videos/${req.files.video[0].filename}`
+      ? await uploadToStorage(req.files.video[0])
       : "";
 
-    const images = newPhotos.length ? newPhotos : property.images;
+    const images = [...property.images, ...newPhotos];
     const video = newVideo || property.video;
+
     const updatedAt = new Date().toISOString();
 
     await db.query(

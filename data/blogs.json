@@ -31,5 +31,16 @@
     "status": "published",
     "author": "HomeStay Gallery",
     "createdAt": "2026-10-07T22:33:00.180Z"
+  },
+  {
+    "id": "blog-1791453635895",
+    "title": "sfgsf",
+    "summary": "fsg",
+    "content": "fsdg",
+    "coverImage": "",
+    "category": "Travel",
+    "status": "published",
+    "author": "HomeStay Gallery",
+    "createdAt": "2026-10-08T10:00:35.895Z"
   }
 ]

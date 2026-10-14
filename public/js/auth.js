@@ -27,7 +27,6 @@ function setupRegister() {
     const name = form.elements["name"].value;
     const email = form.elements["email"].value;
     const password = form.elements["password"].value;
-    const role = form.elements["role"].value;
 
     try {
   const data = await post("/api/register", {

@@ -25,11 +25,26 @@ let propertyId = null;
 
         const properties = await response.json();
         console.log("Edit property ID:", propertyId);
-console.log("Host properties:", properties);
+        console.log("Host properties:", properties);
 
         const property = properties.find(
             p => String(p.id) === String(propertyId)
         );
+        const existingPhotos = document.getElementById("existingPhotos");
+
+        if (existingPhotos) {
+            const photos = property.images || [];
+
+            existingPhotos.innerHTML = photos.length
+                ? photos.map(photo => `
+            <img
+                src="${photo}"
+                alt="Existing property photo"
+                class="existing-property-photo"
+            >
+        `).join("")
+                : "<p>No existing photos found.</p>";
+        }
 
         if (!property) {
             alert("Property not found.");
