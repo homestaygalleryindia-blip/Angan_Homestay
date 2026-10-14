@@ -37,7 +37,7 @@ async function loadBlogPost() {
         container.innerHTML = `
             
 
-            ${blogImages.length > 1
+            ${blogImages.length > 0
                 ? `
                         
 <div class="blog-photo-gallery">
